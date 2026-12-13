@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter_hbb/models/kd_support.dart';
 import 'dart:io';
 import 'dart:convert';
 
@@ -774,6 +775,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     }
 
     rustDeskWinManager.setMethodHandler((call, fromWindowId) async {
+      if (call.method == kdMethod) {
+        SupportPortal.receive(call.arguments as String);
+        return null;
+      }
       if (!isChattyMethod(call.method)) {
         debugPrint(
           "[Main] call ${call.method} with args ${call.arguments} from window $fromWindowId");

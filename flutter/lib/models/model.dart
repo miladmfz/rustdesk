@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter_hbb/models/kd_support.dart';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -110,6 +111,64 @@ class CachedPeerData {
 }
 
 class FfiModel with ChangeNotifier {
+  Timer? _supportTimer;
+  String? _supportSid;
+
+  Future<void> _supportEvent(String op, [Map<String, dynamic>? info]) async {
+    final sid = _supportSid;
+    if (sid == null || !isDesktop) return;
+    try {
+      await DesktopMultiWindow.invokeMethod(kMainWindowId, kdMethod,
+          jsonEncode({'op': op, 'sid': sid, ...?info}));
+    } catch (_) {
+      // Closing a window must not block the remote session.
+    }
+  }
+
+  void stopSupportReport() {
+    _supportTimer?.cancel();
+    _supportEvent('end');
+    _supportSid = null;
+  }
+
+  void _supportStart(String id, Map<String, dynamic> evt) {
+    if (!isDesktop || parent.target == null || parent.target!.closed) return;
+    stopSupportReport();
+    _supportSid = Uuid().v4();
+    _supportEvent('start', {
+      'device': id,
+      'kind': parent.target!.connType.name,
+      'route': direct == null ? 'unknown' : direct! ? 'direct' : 'relay',
+      'host': evt['hostname'] ?? '',
+      'platform': evt['platform'] ?? '',
+      'version': evt['version'] ?? '',
+    });
+    _supportTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (parent.target == null || parent.target!.closed) {
+        stopSupportReport();
+      } else {
+        _supportEvent('beat');
+      }
+    });
+  }
+
+  void _supportJob(Map<String, dynamic> evt, String outcome) {
+    if (_supportSid == null) return;
+    final jobs = parent.target?.fileModel.jobController;
+    final id = int.tryParse(evt['id'].toString());
+    if (jobs == null || id == null) return;
+    final index = jobs.getJob(id);
+    if (index < 0 || index >= jobs.jobTable.length) return;
+    final job = jobs.jobTable[index];
+    if (job.type != JobType.transfer) return;
+    _supportEvent('file', {
+      'event': '$id-$outcome',
+      'direction': job.isRemoteToLocal ? 'receive' : 'send',
+      'outcome': outcome,
+      'bytes': outcome == 'done' ? job.totalSize : job.finishedSize,
+    });
+  }
+
   CachedPeerData cachedPeerData = CachedPeerData();
   PeerInfo _pi = PeerInfo();
   int? lastUserDisplay;
@@ -342,6 +401,7 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'set_multiple_windows_session') {
         handleMultipleWindowsSession(evt, sessionId, peerId);
       } else if (name == 'peer_info') {
+        _supportStart(peerId, evt);
         handlePeerInfo(evt, peerId, false);
       } else if (name == 'sync_peer_info') {
         handleSyncPeerInfo(evt, sessionId, peerId);
@@ -381,6 +441,7 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'job_progress') {
         parent.target?.fileModel.jobController.tryUpdateJobProgress(evt);
       } else if (name == 'job_done') {
+        _supportJob(evt, 'done');
         bool? refresh =
             await parent.target?.fileModel.jobController.jobDone(evt);
         if (refresh == true) {
@@ -389,6 +450,7 @@ class FfiModel with ChangeNotifier {
           parent.target?.fileModel.refreshAll();
         }
       } else if (name == 'job_error') {
+        _supportJob(evt, 'failed');
         parent.target?.fileModel.handleJobError(evt);
       } else if (name == 'override_file_confirm') {
         parent.target?.fileModel.postOverrideFileConfirm(evt);
@@ -904,6 +966,10 @@ class FfiModel with ChangeNotifier {
     final text = evt['text'];
     final link = evt['link'];
 
+    if (title == 'Connection Error' || type == 'restarting' ||
+        title == 'Session Closed' || type == 'error') {
+      stopSupportReport();
+    }
     // Disable relative mouse mode on any error-type message to ensure cursor is released.
     // This includes connection errors, session-ending messages, elevation errors, etc.
     // Safety: releasing pointer lock on errors prevents the user from being stuck.
@@ -3995,6 +4061,7 @@ class FFI {
 
   /// Close the remote session.
   Future<void> close({bool closeSession = true}) async {
+    ffiModel.stopSupportReport();
     closed = true;
     chatModel.close();
     // Close all terminal models

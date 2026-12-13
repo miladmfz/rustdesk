@@ -1,6 +1,7 @@
 // main window right pane
 
 import 'dart:async';
+import 'package:flutter_hbb/models/kd_support.dart';
 import 'dart:convert';
 import 'dart:math';
 
@@ -312,6 +313,7 @@ class _ConnectionPageState extends State<ConnectionPage>
             Row(
               children: [
                 Flexible(child: _buildRemoteIDTextField(context)),
+                SupportButton(onConnect: (id) => connect(context, id)),
               ],
             ).marginOnly(top: 22),
             SizedBox(height: 12),
