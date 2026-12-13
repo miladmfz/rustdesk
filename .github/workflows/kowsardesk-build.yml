@@ -161,6 +161,16 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      - name: Ensure unzip is available for the Flutter installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v unzip >/dev/null; then
+            choco install unzip --yes --no-progress
+          fi
+          command -v unzip
+          unzip -v
+
       - name: Install Flutter
         uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225
         with:
