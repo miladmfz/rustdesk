@@ -65,6 +65,7 @@ pub struct Remote<T: InvokeUiSession> {
     sender: mpsc::UnboundedSender<Data>,
     // Stop sending local audio to remote client.
     stop_voice_call_sender: Option<std::sync::mpsc::Sender<()>>,
+    remote_mic_request: bool,
     voice_call_request_timestamp: Option<NonZeroI64>,
     read_jobs: Vec<fs::TransferJob>,
     write_jobs: Vec<fs::TransferJob>,
@@ -125,6 +126,7 @@ impl<T: InvokeUiSession> Remote<T> {
             data_count: Arc::new(AtomicUsize::new(0)),
             video_format: CodecFormat::Unknown,
             stop_voice_call_sender: None,
+            remote_mic_request: false,
             voice_call_request_timestamp: None,
             elevation_requested: false,
             peer_info: Default::default(),
@@ -978,8 +980,15 @@ impl<T: InvokeUiSession> Remote<T> {
                 allow_err!(peer.send(&msg).await);
                 self.elevation_requested = true;
             }
-            Data::NewVoiceCall => {
-                let msg = new_voice_call_request(true);
+            Data::NewVoiceCall | Data::NewRemoteMic => {
+                if self.voice_call_request_timestamp.is_some() || self.stop_voice_call_sender.is_some() {
+                    return true;
+                }
+                self.remote_mic_request = matches!(data, Data::NewRemoteMic);
+                let mut msg = new_voice_call_request(true);
+                if self.remote_mic_request {
+                    crate::client::mark_remote_mic(&mut msg.mut_voice_call_request().special_fields);
+                }
                 // Save the voice call request timestamp for the further validation.
                 self.voice_call_request_timestamp = Some(
                     NonZeroI64::new(msg.voice_call_request().req_timestamp)
@@ -989,6 +998,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.handler.on_voice_call_waiting();
             }
             Data::CloseVoiceCall => {
+                self.voice_call_request_timestamp = None;
                 self.stop_voice_call();
                 let msg = new_voice_call_request(false);
                 self.handler
@@ -2081,6 +2091,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     if request.is_connect {
                         // TODO: maybe we will do a voice call from the peer in the future.
                     } else {
+                        if self.voice_call_request_timestamp.take().is_some() {
+                            self.handler.on_voice_call_closed("");
+                        }
                         log::debug!("The remote has requested to close the voice call");
                         if let Some(sender) = self.stop_voice_call_sender.take() {
                             allow_err!(sender.send(()));
@@ -2094,11 +2107,15 @@ impl<T: InvokeUiSession> Remote<T> {
                         if response.req_timestamp != ts.get() {
                             log::debug!("Possible encountering a voice call attack.");
                         } else {
-                            if response.accepted {
+                            if crate::kd_mic::confirmed(self.remote_mic_request,
+                                crate::client::has_remote_mic(&response.special_fields), response.accepted) {
                                 // The peer accepted the voice call.
                                 self.handler.on_voice_call_started();
                                 self.stop_voice_call_sender = self.start_voice_call();
                             } else {
+                                if response.accepted {
+                                    allow_err!(peer.send(&new_voice_call_request(false)).await);
+                                }
                                 // The peer refused the voice call.
                                 self.handler.on_voice_call_closed("");
                             }

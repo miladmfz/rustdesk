@@ -854,6 +854,16 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 colorFilter: ColorFilter.mode(MyTheme.accent, BlendMode.srcIn),
               ),
               onPressVoiceCall),
+      if (isAndroid && !isInVoice)
+        makeTextMenu('انتقال میکروفون به ویندوز', Icon(Icons.mic, color: MyTheme.accent),
+            () async {
+          if (!await AndroidPermissionManager.check(kRecordAudio)) {
+            await AndroidPermissionManager.request(kRecordAudio);
+          }
+          if (mounted && await AndroidPermissionManager.check(kRecordAudio)) {
+            bind.sessionRequestRemoteMic(sessionId: sessionId);
+          }
+        }),
     ];
 
     final menuItems = menus

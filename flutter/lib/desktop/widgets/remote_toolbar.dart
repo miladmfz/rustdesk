@@ -2608,7 +2608,17 @@ class _ChatMenuState extends State<_ChatMenu> {
           ffi: widget.ffi,
           color: _ToolbarTheme.blueColor,
           hoverColor: _ToolbarTheme.hoverBlueColor,
-          menuChildrenGetter: (_) => [textChat(), voiceCall()]);
+          menuChildrenGetter: (_) => [
+            textChat(),
+            voiceCall(),
+            if (widget.ffi.connType == ConnType.defaultConn)
+              MenuButton(
+                child: const Text('انتقال میکروفون به ویندوز'),
+                ffi: widget.ffi,
+                onPressed: () => bind.sessionRequestRemoteMic(
+                    sessionId: widget.ffi.sessionId),
+              ),
+          ]);
     }
   }
 

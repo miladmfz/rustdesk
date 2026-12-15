@@ -3,6 +3,16 @@ use hbb_common::{
     message_proto::{Message, VoiceCallRequest, VoiceCallResponse},
 };
 use scrap::CodecFormat;
+
+// A private extension on both voice envelopes. Legacy peers ignore the
+// request field and cannot acknowledge it, so the caller never starts capture.
+const KD_MIC_FIELD: u32 = 50101;
+pub(crate) fn mark_remote_mic(fields: &mut hbb_common::protobuf::SpecialFields) {
+    fields.mut_unknown_fields().add_varint(KD_MIC_FIELD, 1);
+}
+pub(crate) fn has_remote_mic(fields: &hbb_common::protobuf::SpecialFields) -> bool {
+    matches!(fields.unknown_fields().get(KD_MIC_FIELD), Some(hbb_common::protobuf::UnknownValueRef::Varint(1)))
+}
 use std::collections::HashMap;
 
 #[derive(Debug, Default)]

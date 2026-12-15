@@ -873,11 +873,20 @@ class _CmControlPanel extends StatelessWidget {
     return Column(
       mainAxisAlignment: MainAxisAlignment.end,
       children: [
+        if (client.remoteMic && (client.incomingVoiceCall || client.inVoiceCall))
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Text(client.inVoiceCall
+                ? 'میکروفون راه دور فعال است · CABLE Output'
+                : 'صدای طرف مقابل به ورودی CABLE Output برنامه‌های این رایانه فرستاده شود؟',
+              textDirection: TextDirection.rtl),
+          ),
         Offstage(
           offstage: !client.inVoiceCall,
           child: Row(
             children: [
-              Expanded(
+              if (!client.remoteMic)
+                Expanded(
                 child: buildButton(context,
                     color: MyTheme.accent,
                     onClick: null, onTapDown: (details) async {
@@ -952,7 +961,7 @@ class _CmControlPanel extends StatelessWidget {
                     color: Colors.white,
                     size: 14,
                   ),
-                  text: "Stop voice call",
+                  text: client.remoteMic ? "توقف میکروفون" : "Stop voice call",
                   textColor: Colors.white,
                 ),
               )
@@ -972,7 +981,7 @@ class _CmControlPanel extends StatelessWidget {
                       color: Colors.white,
                       size: 14,
                     ),
-                    text: "Accept",
+                    text: client.remoteMic ? "اجازه انتقال" : "Accept",
                     textColor: Colors.white),
               ),
               Expanded(

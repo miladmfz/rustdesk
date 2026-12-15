@@ -1700,6 +1700,12 @@ pub fn session_new_rdp(session_id: SessionID) {
     }
 }
 
+pub fn session_request_remote_mic(session_id: SessionID) {
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.request_remote_mic();
+    }
+}
+
 pub fn session_request_voice_call(session_id: SessionID) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.request_voice_call();

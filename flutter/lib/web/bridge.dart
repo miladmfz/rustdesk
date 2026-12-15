@@ -1120,6 +1120,11 @@ class RustdeskImpl {
     throw UnimplementedError("sessionNewRdp");
   }
 
+  Future<void> sessionRequestRemoteMic(
+      {required UuidValue sessionId, dynamic hint}) {
+    throw UnsupportedError("Remote microphone requires a native client");
+  }
+
   Future<void> sessionRequestVoiceCall(
       {required UuidValue sessionId, dynamic hint}) {
     throw UnimplementedError("sessionRequestVoiceCall");

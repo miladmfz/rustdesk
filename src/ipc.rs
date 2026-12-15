@@ -372,6 +372,8 @@ pub enum Data {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     SwitchSidesBack,
     UrlLink(String),
+    RemoteMicIncoming,
+    RemoteMicAccepted,
     VoiceCallIncoming,
     StartVoiceCall,
     VoiceCallResponse(bool),

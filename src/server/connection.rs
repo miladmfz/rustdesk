@@ -20,7 +20,7 @@ use crate::platform::WallPaperRemover;
 use crate::portable_service::client as portable_client;
 use crate::{
     client::{
-        new_voice_call_request, new_voice_call_response, start_audio_thread, MediaData, MediaSender,
+        new_voice_call_request, new_voice_call_response, MediaData, MediaSender,
     },
     display_service, ipc, privacy_mode, video_service, VERSION,
 };
@@ -363,6 +363,7 @@ pub struct Connection {
     from_switch: bool,
     voice_call_request_timestamp: Option<NonZeroI64>,
     voice_calling: bool,
+    remote_mic: bool,
     options_in_login: Option<OptionMessage>,
     #[cfg(not(any(target_os = "ios")))]
     pressed_modifiers: HashSet<rdev::Key>,
@@ -558,6 +559,7 @@ impl Connection {
             audio_sender: None,
             voice_call_request_timestamp: None,
             voice_calling: false,
+            remote_mic: false,
             options_in_login: None,
             #[cfg(not(any(target_os = "ios")))]
             pressed_modifiers: Default::default(),
@@ -737,6 +739,10 @@ impl Connection {
                                 }
                             } else if &name == "audio" {
                                 conn.audio = enabled;
+                                if !enabled && conn.remote_mic {
+                                    conn.close_voice_call().await;
+                                    conn.send(new_voice_call_request(false)).await;
+                                }
                                 conn.send_permission(Permission::Audio, enabled).await;
                                 if conn.authorized {
                                     if let Some(s) = conn.server.upgrade() {
@@ -882,8 +888,13 @@ impl Connection {
                             msg.set_misc(misc);
                             conn.send(msg).await;
                         }
+                        ipc::Data::RemoteMicAccepted => {
+                            let mic = conn.remote_mic;
+                            conn.handle_voice_call(mic).await;
+                        }
                         ipc::Data::VoiceCallResponse(accepted) => {
-                            conn.handle_voice_call(accepted).await;
+                            let voice = !conn.remote_mic;
+                            conn.handle_voice_call(accepted && voice).await;
                         }
                         ipc::Data::CloseVoiceCall(_reason) => {
                             log::debug!("Close the voice call from the ipc.");
@@ -3524,10 +3535,10 @@ impl Connection {
                         _ => {}
                     },
                     Some(misc::Union::AudioFormat(format)) => {
-                        if !self.disable_audio {
+                        if self.voice_calling && self.audio_enabled() {
                             // Drop the audio sender previously.
                             drop(std::mem::replace(&mut self.audio_sender, None));
-                            self.audio_sender = Some(start_audio_thread());
+                            self.audio_sender = Some(crate::client::start_routed_audio(self.remote_mic));
                             self.audio_sender
                                 .as_ref()
                                 .map(|a| allow_err!(a.send(MediaData::AudioFormat(format))));
@@ -3620,7 +3631,7 @@ impl Connection {
                     _ => {}
                 },
                 Some(message::Union::AudioFrame(frame)) => {
-                    if !self.disable_audio {
+                    if self.voice_calling && self.audio_enabled() {
                         if let Some(sender) = &self.audio_sender {
                             allow_err!(sender.send(MediaData::AudioFrame(Box::new(frame))));
                         } else {
@@ -3632,12 +3643,20 @@ impl Connection {
                 }
                 Some(message::Union::VoiceCallRequest(request)) => {
                     if request.is_connect {
+                        let mic = crate::client::has_remote_mic(&request.special_fields);
+                        let busy = self.voice_calling || self.voice_call_request_timestamp.is_some();
+                        if busy || (mic && !crate::kd_mic::permit(busy, self.audio_enabled(),
+                            self.is_authed_remote_conn(), crate::client::remote_mic_ready())) {
+                            self.send(new_voice_call_response(request.req_timestamp, false)).await;
+                            return true;
+                        }
+                        self.remote_mic = mic;
                         self.voice_call_request_timestamp = Some(
                             NonZeroI64::new(request.req_timestamp)
                                 .unwrap_or(NonZeroI64::new(get_time()).unwrap()),
                         );
                         // Notify the connection manager.
-                        self.send_to_cm(Data::VoiceCallIncoming);
+                        self.send_to_cm(if mic { Data::RemoteMicIncoming } else { Data::VoiceCallIncoming });
                     } else {
                         self.close_voice_call().await;
                     }
@@ -4362,14 +4381,22 @@ impl Connection {
 
     pub async fn handle_voice_call(&mut self, accepted: bool) {
         if let Some(ts) = self.voice_call_request_timestamp.take() {
-            let msg = new_voice_call_response(ts.get(), accepted);
+            let accepted = accepted && (!self.remote_mic || crate::kd_mic::permit(
+                self.voice_calling, self.audio_enabled(), self.is_authed_remote_conn(),
+                crate::client::remote_mic_ready()));
+            let mut msg = new_voice_call_response(ts.get(), accepted);
             if accepted {
-                crate::audio_service::set_voice_call_input_device(
-                    crate::get_default_sound_input(),
-                    false,
-                );
+                if self.remote_mic {
+                    crate::client::mark_remote_mic(&mut msg.mut_voice_call_response().special_fields);
+                } else {
+                    crate::audio_service::set_voice_call_input_device(
+                        crate::get_default_sound_input(),
+                        false,
+                    );
+                }
                 self.send_to_cm(Data::StartVoiceCall);
             } else {
+                self.remote_mic = false;
                 self.send_to_cm(Data::CloseVoiceCall("".to_owned()));
             }
             self.send(msg).await;
@@ -4389,7 +4416,12 @@ impl Connection {
     }
 
     pub async fn close_voice_call(&mut self) {
-        crate::audio_service::set_voice_call_input_device(None, true);
+        self.voice_call_request_timestamp = None;
+        self.audio_sender = None;
+        if !self.remote_mic && self.voice_calling {
+            crate::audio_service::set_voice_call_input_device(None, true);
+        }
+        self.remote_mic = false;
         // Notify the connection manager that the voice call has been closed.
         self.send_to_cm(Data::CloseVoiceCall("".to_owned()));
         self.voice_calling = false;
@@ -4475,6 +4507,10 @@ impl Connection {
         if let Ok(q) = o.disable_audio.enum_value() {
             if q != BoolOption::NotSet {
                 self.disable_audio = q == BoolOption::Yes;
+                if self.disable_audio && self.remote_mic {
+                    self.close_voice_call().await;
+                    self.send(new_voice_call_request(false)).await;
+                }
                 if let Some(s) = self.server.upgrade() {
                     if self.is_authed_view_camera_conn() {
                         if self.voice_calling || !self.audio_enabled() {
@@ -4794,7 +4830,10 @@ impl Connection {
         //
         // We can add a (Vec<conn_id>, input device) to avoid this.
         // But it's not necessary now and we have to consider two audio services(client, server).
-        crate::audio_service::set_voice_call_input_device(None, true);
+        self.audio_sender = None;
+        if !self.remote_mic && self.voice_calling {
+            crate::audio_service::set_voice_call_input_device(None, true);
+        }
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
         if lock && self.lock_after_session_end && self.keyboard {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

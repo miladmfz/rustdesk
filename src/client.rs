@@ -1181,6 +1181,7 @@ impl ClientClipboardHandler {
 /// Audio handler for the [`Client`].
 #[derive(Default)]
 pub struct AudioHandler {
+    remote_mic: bool,
     audio_decoder: Option<(AudioDecoder, Vec<f32>)>,
     #[cfg(target_os = "linux")]
     simple: Option<psimple::Simple>,
@@ -1351,11 +1352,13 @@ impl AudioHandler {
     /// Start the audio playback.
     #[cfg(not(target_os = "linux"))]
     fn start_audio(&mut self, format0: AudioFormat) -> ResultType<()> {
-        let device = AUDIO_HOST
-            .default_output_device()
-            .with_context(|| "Failed to get default output device")?;
+        let device = if self.remote_mic {
+            remote_mic_device().with_context(|| "VB-CABLE unavailable")?
+        } else {
+            AUDIO_HOST.default_output_device().with_context(|| "Failed to get default output device")?
+        };
         log::info!(
-            "Using default output device: \"{}\"",
+            "Using output device: \"{}\"",
             device.name().unwrap_or("".to_owned())
         );
         let config = device.default_output_config().map_err(|e| anyhow!(e))?;
@@ -3007,9 +3010,27 @@ pub fn start_video_thread<F, T>(
 /// Start an audio thread
 /// Return a audio [`MediaSender`]
 pub fn start_audio_thread() -> MediaSender {
+    start_routed_audio(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn remote_mic_device() -> Option<Device> {
+    AUDIO_HOST.output_devices().ok()?.find(|d| {
+        d.name().map(|name| crate::kd_mic::is_cable(&name)).unwrap_or(false)
+            && d.default_output_config().is_ok()
+    })
+}
+pub(crate) fn remote_mic_ready() -> bool {
+    #[cfg(target_os = "windows")]
+    { remote_mic_device().is_some() }
+    #[cfg(not(target_os = "windows"))]
+    { false }
+}
+pub(crate) fn start_routed_audio(remote_mic: bool) -> MediaSender {
     let (audio_sender, audio_receiver) = mpsc::channel::<MediaData>();
     std::thread::spawn(move || {
         let mut audio_handler = AudioHandler::default();
+        audio_handler.remote_mic = remote_mic;
         loop {
             if let Ok(data) = audio_receiver.recv() {
                 match data {
@@ -3815,6 +3836,7 @@ pub enum Data {
     ElevateDirect,
     ElevateWithLogon(String, String),
     NewVoiceCall,
+    NewRemoteMic,
     CloseVoiceCall,
     ContinueInsecureConnection,
     ResetDecoder(Option<usize>),

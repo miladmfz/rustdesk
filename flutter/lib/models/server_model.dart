@@ -764,6 +764,7 @@ class ServerModel with ChangeNotifier {
       final index = _clients.indexWhere((element) => element.id == client.id);
       if (index != -1) {
         _clients[index].inVoiceCall = client.inVoiceCall;
+        _clients[index].remoteMic = client.remoteMic;
         _clients[index].incomingVoiceCall = client.incomingVoiceCall;
         if (client.incomingVoiceCall) {
           if (isAndroid) {
@@ -832,6 +833,7 @@ class Client {
   bool fromSwitch = false;
   bool inVoiceCall = false;
   bool incomingVoiceCall = false;
+  bool remoteMic = false;
 
   RxInt unreadChatMessageCount = 0.obs;
 
@@ -861,6 +863,7 @@ class Client {
     fromSwitch = json['from_switch'];
     inVoiceCall = json['in_voice_call'];
     incomingVoiceCall = json['incoming_voice_call'];
+    remoteMic = json['remote_mic'] == true;
   }
 
   Map<String, dynamic> toJson() {
@@ -886,6 +889,7 @@ class Client {
     data['from_switch'] = fromSwitch;
     data['in_voice_call'] = inVoiceCall;
     data['incoming_voice_call'] = incomingVoiceCall;
+    data['remote_mic'] = remoteMic;
     return data;
   }
 

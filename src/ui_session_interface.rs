@@ -1594,6 +1594,10 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     #[inline]
+    pub fn request_remote_mic(&self) {
+        self.send(Data::NewRemoteMic);
+    }
+
     pub fn request_voice_call(&self) {
         #[cfg(target_os = "linux")]
         std::thread::spawn(crate::ipc::start_pa);
