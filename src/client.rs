@@ -312,9 +312,54 @@ impl Client {
             crate::test_ipv6().await;
         }
 
+        if other_server.is_empty() && token.is_empty() && !key.is_empty() {
+            if let Some(second) = crate::kd_dual::secondary(&rendezvous_server) {
+                // Race only TCP establishment. Send the peer ID on one route at a time.
+                let first = check_port(&rendezvous_server, RENDEZVOUS_PORT);
+                let (winner, socket, alternate) = crate::kd_dual::race(
+                    first, second, |host| async move { connect_tcp(&*host, CONNECT_TIMEOUT).await },
+                ).await?;
+                let result = Self::start_route(
+                    peer, key, token, conn_type, interface.clone(), winner, vec![], true, Some(socket),
+                ).await;
+                if let Err(ref err) = result {
+                    if crate::kd_dual::retry(&err.to_string()) {
+                        return Self::start_route(
+                            peer, key, token, conn_type, interface, alternate, vec![], true, None,
+                        ).await;
+                    }
+                }
+                return result;
+            }
+        }
+        Self::start_route(
+            peer, key, token, conn_type, interface, rendezvous_server, servers, contained, None,
+        ).await
+    }
+
+    async fn start_route(
+        peer: &str,
+        key: &str,
+        token: &str,
+        conn_type: ConnType,
+        interface: impl Interface,
+        rendezvous_server: String,
+        servers: Vec<String>,
+        contained: bool,
+        ready: Option<Stream>,
+    ) -> ResultType<(
+        (
+            Stream,
+            bool,
+            Option<Vec<u8>>,
+            Option<KcpStream>,
+            &'static str,
+        ),
+        (i32, String),
+        bool,
+    )> {
         let (stop_udp_tx, stop_udp_rx) = oneshot::channel::<()>();
         let udp =
-        // no need to care about multiple rendezvous servers case, since it is acutally not used any more.
         // Shared state for UDP NAT test result
         if crate::get_udp_punch_enabled() && !interface.is_force_relay() {
             if let Ok((socket, addr)) = new_direct_udp_for(&rendezvous_server).await {
@@ -343,6 +388,7 @@ impl Client {
             rendezvous_server.clone(),
             servers.clone(),
             contained,
+            ready,
         );
         if udp.0.is_none() {
             return fut.await;
@@ -360,6 +406,7 @@ impl Client {
             rendezvous_server,
             servers,
             contained,
+            None,
         );
         connect_futures.push(fut.boxed());
         match select_ok(connect_futures).await {
@@ -379,6 +426,7 @@ impl Client {
         mut rendezvous_server: String,
         servers: Vec<String>,
         contained: bool,
+        ready: Option<Stream>,
     ) -> ResultType<(
         (
             Stream,
@@ -391,7 +439,10 @@ impl Client {
         bool,
     )> {
         let mut start = Instant::now();
-        let mut socket = connect_tcp(&*rendezvous_server, CONNECT_TIMEOUT).await;
+        let mut socket = match ready {
+            Some(socket) => Ok(socket),
+            None => connect_tcp(&*rendezvous_server, CONNECT_TIMEOUT).await,
+        };
         debug_assert!(!servers.contains(&rendezvous_server));
         let rtt = start.elapsed();
         log::debug!("TCP connection establishment time used: {:?}", rtt);
@@ -1337,7 +1388,7 @@ impl AudioHandler {
 
         self.simple = Some(Simple::new(
             None,                   // Use the default server
-            &crate::get_app_name(), // Our application’s name
+            &crate::get_app_name(), // Our applicationأ¢â‚¬â„¢s name
             Direction::Playback,    // We want a playback stream
             None,                   // Use the default device
             "playback",             // Description of our stream

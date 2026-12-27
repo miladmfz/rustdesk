@@ -24,6 +24,7 @@ env:
 
   RS_PUB_KEY: "J13ptcHYlTrOkHt0zKumvKuga+Ds+zc2hnW6u0DZPL8="
   RENDEZVOUS_SERVER: "rustdesk.itmali.ir"
+  KD_SECONDARY_IPV4: ${{ vars.KD_SECONDARY_IPV4 }}
 
 jobs:
   generate-bridge:

@@ -158,13 +158,35 @@ impl RendezvousMediator {
                 && !crate::platform::installing_service()
             {
                 let mut futs = Vec::new();
-                let servers = Config::get_rendezvous_servers();
+                let mut servers = Config::get_rendezvous_servers();
+                let secondary = servers.first().and_then(|host| crate::kd_dual::secondary(host));
+                let dual = servers.len() == 1 && secondary.is_some();
+                if dual {
+                    // Generate the identity once, before either worker registers.
+                    if Config::get_id().is_empty() {
+                        sleep(1.).await;
+                        continue;
+                    }
+                    servers.extend(secondary);
+                }
                 SHOULD_EXIT.store(false, Ordering::SeqCst);
                 MANUAL_RESTARTED.store(false, Ordering::SeqCst);
                 for host in servers.clone() {
                     let server = server.clone();
                     let timeout = timeout.clone();
                     futs.push(tokio::spawn(async move {
+                        if dual {
+                            crate::kd_dual::maintain(
+                                &SHOULD_EXIT,
+                                || async {
+                                    if let Err(err) = Self::start(server.clone(), host.clone()).await {
+                                        log::warn!("Registration {host}: {err}");
+                                    }
+                                },
+                                || sleep(1.),
+                            ).await;
+                            return;
+                        }
                         if let Err(err) = Self::start(server, host).await {
                             let err = format!("rendezvous mediator error: {err}");
                             // When user reboot, there might be below error, waiting too long
@@ -359,9 +381,19 @@ impl RendezvousMediator {
                         reset_needs_deploy_notification();
                     }
                     Ok(register_pk_response::Result::UUID_MISMATCH) => {
+                        if crate::kd_dual::secondary(&Config::get_rendezvous_server()).is_some() {
+                            Config::set_host_key_confirmed(&self.host_prefix, false);
+                            log::error!("ID conflict on {}, preserving local ID", self.host);
+                            return Ok(());
+                        }
                         self.handle_uuid_mismatch(sink).await?;
                     }
                     Ok(register_pk_response::Result::NOT_DEPLOYED) => {
+                        if crate::kd_dual::secondary(&Config::get_rendezvous_server()).is_some() {
+                            // Do not globally throttle the other registrar.
+                            Config::set_host_key_confirmed(&self.host_prefix, false);
+                            return Err(anyhow::anyhow!("Deployment required on {}", self.host));
+                        }
                         if !NEEDS_DEPLOY.load(Ordering::SeqCst) {
                             log::warn!("Server requires deployment. Run `rustdesk --deploy --token <api_token>` on this device.");
                         }
@@ -435,7 +467,7 @@ impl RendezvousMediator {
         let mut timer = crate::rustdesk_interval(interval(crate::TIMER_OUT));
         let mut last_register_sent: Option<Instant> = None;
         let mut last_recv_msg = Instant::now();
-        // we won't support connecting to multiple rendzvous servers any more, so we can use a global variable here.
+        // Each endpoint needs its own registration acknowledgement.
         Config::set_host_key_confirmed(&rz.host_prefix, false);
         loop {
             let mut update_latency = || {
@@ -761,17 +793,12 @@ impl RendezvousMediator {
         } else {
             *LAST_NOT_DEPLOYED_REGISTER.lock().await = None;
         }
-        let mut msg_out = Message::new();
-        let pk = Config::get_key_pair().1;
-        let uuid = hbb_common::get_uuid();
-        let id = Config::get_id();
-        msg_out.set_register_pk(RegisterPk {
-            id,
-            uuid: uuid.into(),
-            pk: pk.into(),
-            no_register_device: Config::no_register_device(),
-            ..Default::default()
-        });
+        let msg_out = crate::kd_dual::registration(
+            Config::get_id(),
+            hbb_common::get_uuid().into(),
+            Config::get_key_pair().1.into(),
+            Config::no_register_device(),
+        );
         socket.send(&msg_out).await?;
         SENT_REGISTER_PK.store(true, Ordering::SeqCst);
         Ok(())
@@ -823,6 +850,11 @@ impl RendezvousMediator {
     }
 
     fn get_relay_server(&self, provided_by_rendezvous_server: String) -> String {
+        if crate::kd_dual::secondary(&Config::get_rendezvous_server()).as_deref()
+            == Some(self.host.as_str())
+        {
+            return crate::increase_port(&self.host, 1);
+        }
         let mut relay_server = Config::get_option("relay-server");
         if relay_server.is_empty() {
             relay_server = provided_by_rendezvous_server;
