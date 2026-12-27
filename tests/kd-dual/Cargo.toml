@@ -1,0 +1,17 @@
+[workspace]
+[package]
+name = "kd-dual-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+futures = "0.3"
+bytes = "1"
+protobuf = { version = "=3.7.2", features = ["with-bytes"] }
+
+[build-dependencies]
+protobuf-codegen = "=3.7.2"
